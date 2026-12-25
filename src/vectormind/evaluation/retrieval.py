@@ -70,12 +70,16 @@ def compute_bidirectional_recall(
     """
     results = {}
     N_images = image_embeds.shape[0]
+    N_texts = text_embeds.shape[0]
 
     for k in [1, 5, 10]:
-        i2t = compute_image_level_recall(
-            image_embeds, text_embeds, captions_per_image, k=k
-        )
+        # Cap k against the candidate pool so small fixtures do not
+        # crash torch.topk when k exceeds the number of candidates.
+        k_i2t = min(k, N_texts)
         k_t2i = min(k, N_images)
+        i2t = compute_image_level_recall(
+            image_embeds, text_embeds, captions_per_image, k=k_i2t
+        )
         t2i = compute_text_level_recall(
             image_embeds, text_embeds, captions_per_image, k=k_t2i
         )

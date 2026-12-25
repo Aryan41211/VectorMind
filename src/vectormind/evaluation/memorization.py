@@ -59,6 +59,11 @@ def compute_image_level_recall(
         Image-level Recall@K as a float between 0 and 1.
     """
     N_images = image_embeds.shape[0]
+    N_texts = text_embeds.shape[0]
+
+    # Empty input → no queries, zero recall (never crash).
+    if N_images == 0 or N_texts == 0:
+        return 0.0
 
     # Similarity matrix: [N_images, N_texts]
     similarity = image_embeds @ text_embeds.T
@@ -71,7 +76,8 @@ def compute_image_level_recall(
         end = start + captions_per_image
         correct_indices.append(set(range(start, end)))
 
-    # Top-K retrieval
+    # Top-K retrieval: never ask for more candidates than exist.
+    k = min(k, N_texts)
     _, top_k_indices = similarity.topk(k, dim=1)
 
     # Check if any correct index is in the top-K
@@ -105,6 +111,11 @@ def compute_text_level_recall(
         Text-level Recall@K as a float between 0 and 1.
     """
     N_texts = text_embeds.shape[0]
+    N_images = image_embeds.shape[0]
+
+    # Empty input → no queries, zero recall (never crash).
+    if N_texts == 0 or N_images == 0:
+        return 0.0
 
     # Similarity matrix: [N_texts, N_images]
     similarity = text_embeds @ image_embeds.T
@@ -112,7 +123,8 @@ def compute_text_level_recall(
     # For each caption at index j, the matching image is j // captions_per_image
     labels = torch.arange(N_texts, device=similarity.device) // captions_per_image
 
-    # Top-K retrieval
+    # Top-K retrieval: never ask for more candidates than exist.
+    k = min(k, N_images)
     _, top_k_indices = similarity.topk(k, dim=1)
 
     # Check if the correct image is in the top-K
