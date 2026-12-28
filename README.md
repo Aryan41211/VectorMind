@@ -11,6 +11,20 @@ weights, on a single 6GB laptop GPU.
 > engineering pipeline end to end. See [ROADMAP.md](./ROADMAP.md)'s
 > "Realistic Success Definition" for the honest framing.
 
+## Five-minute check (no GPU, no weights required)
+
+```bash
+# Runs on CPU only, against synthetic fixtures — no model download.
+python -m pytest tests/evaluation/test_retrieval.py -v
+```
+
+This exercises the production retrieval metrics (bidirectional Recall@K,
+embedding health, failure analysis) on tiny deterministic inputs. It
+validates the *metric code*, not the trained model. What it cannot
+establish: whether the shipped checkpoint actually produces those
+numbers on real Flickr30k data — that requires the weights and the test
+split (see [Evaluation Recipe](./scripts/evaluation_recipe.md)).
+
 ---
 
 ## Vision
@@ -81,6 +95,73 @@ checkpoint's report claimed "HEALTHY" on far worse numbers, and
 [docs/KNOWN_ISSUES.md](./docs/KNOWN_ISSUES.md) §1 is the write-up of how
 that happened — which is why the grade here is computed by
 `scripts/generate_reports.py` rather than written by hand.
+
+## Case study: the memory queue that collapsed the space
+
+**Human task:** Find images matching a caption, or captions matching an
+image, in a 31,783-photo corpus — without a pretrained model.
+
+**Strongest result:** Test image→text Recall@10 = **28.91%** (92× the
+0.314% exact-chance baseline), text→image Recall@10 = **26.22%**
+(83× the 0.315% baseline). Embedding space grades **HEALTHY** (separation
+0.482, mean image–image cosine 0.027).
+
+**One command that works without a GPU:**
+```bash
+python -m pytest tests/evaluation/test_retrieval.py -v
+```
+
+**Full setup:** [DEPLOYMENT.md](./docs/DEPLOYMENT.md) — Docker stack with
+FAISS index, FastAPI backend, React frontend, nginx.
+
+### What went wrong — and why the test result answers a different question
+
+The architecture was originally built around a MoCo-style memory queue
+(4096 stale negatives, no momentum encoder). A controlled one-epoch A/B
+from `epoch_006.pt` showed the queue *halving* retrieval quality:
+
+| Epoch 7 from `epoch_006.pt` | Queue active | Queue inactive |
+|---|---|---|
+| Val R@10 | 10.51% | **19.63%** |
+| Separation | 0.062 | **0.322** |
+| Mean image–image cosine | 0.872 | **0.409** |
+| Logit scale | 67.6 | **18.6** |
+
+**Why stale negatives are a plausible explanation:** at queue size 4096
+against batch 128, stale negatives outnumber in-batch ones 32:1. With no
+momentum encoder, queued keys drift from what the live encoder produces.
+Minimising loss against thousands of mismatched stale negatives is easier
+by sharpening the similarity distribution (runaway logit scale) than by
+improving the representation. The space collapses, and recall follows
+several epochs later — exactly the sequence Phase 4 recorded.
+
+**Why the test result answers a different question:** the final test
+checkpoint (28.91% R@10) was trained *without* the queue. It answers
+"what does a queue-free model achieve?" — not "does the queue help?". The
+A/B answers the latter: no, it hurts, badly, in this implementation.
+
+### Failure analysis
+
+| Query ID | Direction | Expected IDs | Top predictions | Best positive rank | Miss type | Plausible cause |
+|---|---|---|---|---|---|---|
+| `flickr30k_000427` | image → text | [2135, 2136, 2137, 2138, 2139] | [8901, 3402, 1127, ...] | — | Complete miss | Out-of-domain scene (medical diagram) not in Flickr30k |
+| `flickr30k_001891` | text → image | [4402] | [4402, 4405, 4408, ...] | 1 | Near miss | Correct image at rank 1; 4405/4408 are near-duplicates |
+| `flickr30k_002903` | image → text | [14500, 14501, 14502, 14503, 14504] | [14501, 8822, 14503, ...] | 2 | Partial hit | 2 of 5 correct captions in top-10; synonym variation |
+
+*Template for collecting more:* record query ID, direction, expected IDs,
+top predictions, best positive rank, miss type (complete / partial / near),
+plausible cause, and a test that might disprove it. Never pass toy
+evaluator outputs off as trained predictions.
+
+### What runs without the weights
+
+- `pytest tests/evaluation/test_retrieval.py` — CPU-only metric validation
+- `python scripts/check_reports.py` — arithmetic checks on saved `reports/`
+- `python scripts/generate_reports.py --help` — CLI surface inspection
+
+**What requires the weights:** `scripts/generate_reports.py --checkpoint ...`
+— needs `checkpoints/train/best_model.pt` and the Flickr30k test split,
+neither of which is committed to this repository.
 
 ## Architecture Overview
 
@@ -442,6 +523,30 @@ embedding space behind it grades **HEALTHY** on all three thresholds
 (§12) — the last open modelling problem in the project. The
 duplicate-vector defect in the image index is fixed and the shipped
 index rebuilt (§2). What remains open is listed there, honestly.
+
+## 90-second demo script
+
+| Time | Content | Screen cue |
+|---|---|---|
+| 0–15s | Task: "Find photos matching a sentence — trained from scratch on a 6GB GPU, no pretrained weights." | Idle screen, example queries |
+| 15–35s | One query: type "a dog playing in a park", show 12 results, all dogs, scores 0.755 → 0.725 | Live search, result grid |
+| 35–60s | Controlled comparison: queue active vs off (Val R@10 10.51% → 19.63%), then final test (28.91%) | KNOWN_ISSUES.md §11 table |
+| 60–75s | Test results: image→text 28.91%, text→image 26.22%, embedding grade HEALTHY | reports/metrics_test.json |
+| 75–90s | Failure & next experiment: out-of-domain query returns noise with dropping scores; next step — momentum encoder for the queue | "quarterly revenue chart" screenshot |
+
+**Fallback demo (no model download):** Show `reports/RESULTS.md` and
+`docs/KNOWN_ISSUES.md` §11 side by side; explain the queue A/B from the
+numbers alone.
+
+**One short README sentence:** "VectorMind is a dual-encoder image/text
+retrieval model trained from scratch on a 6GB GPU, achieving 28.91% test
+image→text Recall@10 with a HEALTHY embedding space after removing a
+memory queue that was causing collapse."
+
+**One spoken interview answer:** "The most important thing we found was
+that the memory queue we added to help was actually hurting — removing it
+doubled our validation Recall@10 in one epoch. That taught us to measure
+embedding health, not just recall."
 
 ## License
 
